@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SyncPad — Real-Time Collaborative Editor</title>
+
+  <!-- 1. CSS STYLING (Controls dark-mode colors and full-screen layout)  -->
+
+  <style>
+    /* Reset default browser margins and set clean font */
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, sans-serif; }
+
+    /* Make page full screen height (100vh) and stack header + textarea vertically */
+    body { background: #0f172a; color: #f8fafc; height: 100vh; display: flex; flex-direction: column; }
+
+    /* Top bar holding logo, save status, online count, and Copy button */
+    header {
+      background: #1e293b; padding: 12px 20px; display: flex;
+      justify-content: space-between; align-items: center; border-bottom: 1px solid #334155;
+    }
+
+    .brand { font-weight: 700; font-size: 1.1rem; color: #38bdf8; }
+    .meta { display: flex; gap: 15px; align-items: center; font-size: 0.9rem; }
+
+    /* Rounded pill badge for '1 user online' */
+    .badge { background: #334155; padding: 4px 10px; border-radius: 999px; }
+
+    /* 'Copy Pad Link' button styling */
+    button {
+      background: #38bdf8; color: #0f172a; border: none; padding: 6px 12px;
+      border-radius: 6px; font-weight: 600; cursor: pointer;
+    }
+    button:hover { background: #7dd3fc; }
+
+    /* Main distraction-free typing area using monospace font for code/notes */
+    textarea {
+      flex: 1; width: 100%; background: #0f172a; color: #f1f5f9; border: none;
+      padding: 24px; font-size: 1.05rem; line-height: 1.6; resize: none; outline: none;
+      font-family: 'Consolas', 'Courier New', monospace;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- 2. HTML STRUCTURE (Visible UI elements on the webpage) -->
+
+  <header>
+    <div class="brand">⚡ SyncPad <span id="pad-label" style="color:#94a3b8; font-weight:400;"></span></div>
+    <div class="meta">
+      <span id="save-status" style="color:#94a3b8;">Saved</span>
+      <span class="badge" id="user-count">1 user online</span>
+      <button onclick="downloadFile()" style="background:#10b981;">Download .txt</button>
+      <button onclick="copyLink()">Copy Pad Link</button>
+    </div>
+  </header>
+
+  <textarea id="editor" placeholder="Start typing or paste code here... Share the URL to collaborate live!"></textarea>
+
+
+  <!-- 3. CLIENT JAVASCRIPT (Handles WebSockets, Cursor, Selection, & Undo) -->
+  <!-- Load Socket.io client library served automatically by Node.js -->
+
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const socket = io();                              // Open persistent WebSocket connection
+    const editor = document.getElementById('editor'); // Reference to the typing box
+
+    // Extract pad ID from URL (e.g., '/pad/ky1bo' -> 'ky1bo') and show it in header
+    const padId = window.location.pathname.split('/').pop();
+    document.getElementById('pad-label').textContent = `/ ${padId}`;
+
+    // Custom Undo Stack (Works just like std::stack<string> in C++, capped at 50 edits)
+    const undoStack = [];
+    let lastKnownText = '';
+
+    // 1. AUTO-RECONNECT: Fires on first page load AND automatically if Wi-Fi drops & reconnects
+    socket.on('connect', () => {
+      socket.emit('join-pad', padId);
+    });
+
+    // 2. Load initial saved text from server when entering the pad
+    socket.on('load-text', (text) => {
+      editor.value = text;
+      lastKnownText = text;
+    });
+
+    // 3. Receive live updates from other users while preserving cursor & highlighted selection
+    socket.on('receive-text', (text) => {
+      const start = editor.selectionStart;        // Save start of cursor/selection
+      const end = editor.selectionEnd;            // Save end of cursor/selection
+      editor.value = text;                        // Update text box with friend's edits
+      lastKnownText = text;                       // Keep Undo baseline synced
+      editor.setSelectionRange(start, end);       // Restore cursor & highlight cleanly
+    });
+
+        let undoTimer = null;
+
+    // 4. Save snapshot to Undo stack in word/sentence chunks (500ms pause) & broadcast live edits
+    editor.addEventListener('input', () => {
+      if (!undoTimer) {
+        undoStack.push(lastKnownText);              // Save text BEFORE you started typing this chunk
+        if (undoStack.length > 50) undoStack.shift();
+      }
+      clearTimeout(undoTimer);
+      undoTimer = setTimeout(() => {
+        lastKnownText = editor.value;               // Update baseline after a 0.5s pause
+        undoTimer = null;
+      }, 500);
+
+      socket.emit('text-change', { padId, content: editor.value });
+    });
+
+    // 5. Custom Ctrl+Z (or Cmd+Z on Mac) handler so Undo works in word/sentence chunks
+    editor.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();                         // Stop browser's broken default undo
+        clearTimeout(undoTimer);                    // Cancel any pending undo timer
+        undoTimer = null;
+        if (undoStack.length === 0) return;       // Do nothing if stack is empty
+        const previousText = undoStack.pop();     // Pop most recent state from stack
+        editor.value = previousText;              // Restore text in editor
+        lastKnownText = previousText;
+        socket.emit('text-change', { padId, content: previousText }); // Sync undone text to others
+      }
+    });
+
+
+    // 6. Update online user counter badge ('1 user online' / '2 users online')
+    socket.on('user-count', (count) => {
+      document.getElementById('user-count').textContent = `${count} ${count === 1 ? 'user' : 'users'} online`;
+    });
+
+    // 7. Update save status indicator ('Saving...' -> 'Saved')
+    socket.on('save-status', (status) => {
+      document.getElementById('save-status').textContent = status;
+    });
+
+    // 8. Copy current pad URL to clipboard when button is clicked
+    function copyLink() {
+      navigator.clipboard.writeText(window.location.href);
+      alert('Pad link copied! Open it in another tab to test live sync.');
+    }
+
+    // 9. Download current notes directly to your computer's Downloads folder
+    function downloadFile() {
+    const blob = new Blob([editor.value], { type: 'text/plain' }); // Wrap text as a file
+    const link = document.createElement('a');                      // Create invisible download link
+    link.href = URL.createObjectURL(blob);
+    link.download = `syncpad-${padId}.txt`;                        // File name: e.g. syncpad-ky1bo.txt
+    link.click();                                                  // Trigger automatic download
+    URL.revokeObjectURL(link.href);                                // Clean up memory
+    }
+
+    // 10. Warn user before closing tab if the 3-second database save hasn't finished yet
+     window.addEventListener('beforeunload', (e) => {
+      const status = document.getElementById('save-status').textContent;
+      if (status === 'Saving...') {
+        e.preventDefault();
+        e.returnValue = ''; // Triggers browser's built-in "Leave site?" warning popup
+      }
+    });
+
+        // 11. Warn user before closing tab whenever there is text in the pad
+    window.addEventListener('beforeunload', (e) => {
+      if (editor.value.trim() !== '') {
+        e.preventDefault();
+        e.returnValue = ''; // Triggers Chrome's built-in "Leave site? Changes you made may not be saved." dialog
+      }
+    });
+
+  </script>
+</body>
+</html>
