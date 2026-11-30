@@ -138,10 +138,11 @@
     });
 
     // 8. Copy current pad URL to clipboard when button is clicked
-    function copyLink() {
+      function copyLink() {
       navigator.clipboard.writeText(window.location.href);
       alert('Pad link copied! Open it in another tab to test live sync.');
     }
+
 
     // 9. Download current notes directly to your computer's Downloads folder
     function downloadFile() {
@@ -162,7 +163,7 @@
       }
     });
 
-        // 11. Warn user before closing tab whenever there is text in the pad
+      // 11. Warn user before closing tab whenever there is text in the pad
     window.addEventListener('beforeunload', (e) => {
       if (editor.value.trim() !== '') {
         e.preventDefault();
